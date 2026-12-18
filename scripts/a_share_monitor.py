@@ -226,6 +226,22 @@ def fetch_candidate_notices(codes):
     d = d[d[code_col].isin(set(map(str, codes)))]
     return d
 
+def fetch_sina_quote_check(codes):
+    """Independent public Sina snapshot for candidate quote cross-checking."""
+    import akshare as ak
+    df=ak.stock_zh_a_spot_sina()
+    if df is None or df.empty:
+        raise RuntimeError("新浪A股快照返回空表")
+    required=("代码","最新价","涨跌幅","成交额")
+    missing=[x for x in required if x not in df.columns]
+    if missing:
+        raise RuntimeError("新浪快照缺少字段："+",".join(missing))
+    d=df.copy()
+    d["代码"]=d["代码"].astype(str).str.extract(r"(\\d{6})",expand=False)
+    for col in ("最新价","涨跌幅","成交额"):
+        d[col]=d[col].map(num)
+    return d[d["代码"].isin(set(map(str,codes)))].copy()
+
 def describe_flow(df, label):
     if df is None or df.empty:
         return [f"- {label}：本次未取得有效数据，不以缺失值代替0。"]
@@ -274,8 +290,13 @@ def run():
             lhb_rows=pd.DataFrame(); lhb_date=None; lhb_error=None
             market_context={"industry":None,"concept":None,"errors":[]}
             notice_rows=pd.DataFrame(); notice_error=None
+            sina_rows=pd.DataFrame(); sina_error=None
             if picks:
                 codes=[x[1]["代码"] for x in picks[:5]]
+                try:
+                    sina_rows=fetch_sina_quote_check(codes)
+                except Exception as se:
+                    sina_error=f"{type(se).__name__}: {se}"
                 try:
                     lhb_rows,lhb_date=previous_lhb(codes)
                 except Exception as le:
@@ -299,6 +320,16 @@ def run():
                     L.append("- 数据源异常："+err)
                 L.append("- 资金流向为平台统计口径，不能视为交易所官方逐笔资金流。")
                 L.append("")
+                L.append("## 独立行情交叉核验（新浪公开快照）")
+                if sina_error:
+                    L += ["- 新浪核验失败："+sina_error, "- 未完成双源核验时，候选仅供观察。", ""]
+                elif sina_rows.empty:
+                    L += ["- 新浪快照未匹配到候选股票；不推断为行情为0。", ""]
+                else:
+                    for _, sr in sina_rows.iterrows():
+                        L.append(f"- {sr['代码']}：新浪价{fmt(sr['最新价'])}，涨幅{fmt(sr['涨跌幅'])}%，成交额{fmt(sr['成交额']/1e8)}亿元，时间戳{sr.get('时间戳','未提供')}")
+                    L.append("- 两家快照时间可能不同；若与腾讯价格/涨幅差异较大，应放弃该候选，不把单一报价当成已验证价格。")
+                    L.append("")
                 L.append("## 候选股公告核验")
                 if notice_error:
                     L += ["- 公告获取失败："+notice_error, "- 不以缺失数据推断为没有公告。",""]
@@ -322,13 +353,26 @@ def run():
             if not picks: L+=["## 结果：空仓观察","无标的同时通过筛选，不为凑数交易。"]
             for i,x in enumerate(picks[:5],1):
                 sc,r,pr,a,rs,mh,k,d,m5,m10,m20=x
+                sr=sina_rows[sina_rows["代码"].eq(str(r["代码"]))] if not sina_rows.empty else pd.DataFrame()
+                cross_ok=False
+                cross_note="新浪独立快照未取得，不能完成双源核验。"
+                if not sr.empty and np.isfinite(num(sr.iloc[0]["最新价"])) and pr>0:
+                    sp=float(sr.iloc[0]["最新价"])
+                    price_gap=abs(sp-pr)/pr*100
+                    pct_gap=abs(float(sr.iloc[0]["涨跌幅"])-float(r["涨跌幅"]))
+                    cross_ok=price_gap<=0.5 and pct_gap<=0.5
+                    cross_note=f"腾讯/新浪价格差{price_gap:.3f}%，涨幅差{pct_gap:.3f}个百分点。"
                 L += [f"## {i}. {r['名称']}（{r['代码']}）",
                     f"- 市值{fmt(r['总市值']/1e8)}亿元；涨幅{fmt(r['涨跌幅'])}%；成交额{fmt(r['成交额']/1e8)}亿元；换手率{fmt(r['换手率'])}%。",
                     f"- 快照价{fmt(pr)}；技术分{sc}/8；MA5/10/20 {fmt(m5)}/{fmt(m10)}/{fmt(m20)}；RSI14 {fmt(rs)}；MACD柱 {fmt(mh)}；K/D {fmt(k)}/{fmt(d)}。",
-                    f"- 机械观察区间：买入{fmt(pr*.997)}—{fmt(pr*1.003)}；次日止盈{fmt(pr+a)}/{fmt(pr+1.8*a)}；风险退出{fmt(max(pr-1.5*a,pr*.97))}。",
-                    "- 价格不是盘口支撑阻力确认价，须券商端复核；偏离、公告异常、盘口薄弱或临近涨跌停则放弃。",""]
+                    f"- 独立行情核验：{cross_note}"]
+                if cross_ok:
+                    L.append(f"- 机械观察区间（非盘口确认）：买入{fmt(pr*.997)}—{fmt(pr*1.003)}；次日止盈{fmt(pr+a)}/{fmt(pr+1.8*a)}；风险退出{fmt(max(pr-1.5*a,pr*.97))}。")
+                else:
+                    L.append("- 双源价格未通过/未完成核验：不提供具体买入价、止盈价或止损价，只列为观察对象。")
+                L += ["- 价格不是盘口支撑阻力确认价，须券商端复核；偏离、公告异常、盘口薄弱或临近涨跌停则放弃。",""]
         except Exception as e: L+=["## 结果：数据不足，空仓观察",f"- 错误：{type(e).__name__}: {e}","- 必要字段未核实，不输出股票及买卖价。"]
-    L+=["## 数据边界","- 免费数据可能延迟、限流或变更；无逐笔/Level-2行情。\n- 主行情源腾讯；历史日线主源BaoStock，失败时尝试新浪历史日线；行业/概念资金流使用同花顺THS接口；公告与龙虎榜使用公开列表接口。","- 主源腾讯证券公开快照（AKShare封装），备用通达信公开服务器；历史日线改用BaoStock。","- 未接入完整盘中资金流、实时行业题材强度及公告全量核验；当日龙虎榜另由盘后任务补充。","- 未做历史回测和样本外验证，不提供上涨概率。","- A股T+1、跳空、涨跌停、滑点及费用均影响成交；不构成投资建议。"]
+    L+=["## 数据边界","- 免费数据可能延迟、限流或变更；无逐笔/Level-2行情。\n- 免费数据源：腾讯公开行情快照；新浪公开行情快照作候选股交叉核验；BaoStock历史日线（失败时尝试新浪历史日线）；同花顺THS行业/概念资金流；公开公告与龙虎榜列表。","- 不依赖任何付费数据订阅或个人行情账号；新浪交叉核验缺失或价差超过0.5%时，不输出具体买卖参考价。","- 未接入完整盘中资金流、实时行业题材强度及公告全量核验；当日龙虎榜另由盘后任务补充。","- 未做历史回测和样本外验证，不提供上涨概率。","- A股T+1、跳空、涨跌停、滑点及费用均影响成交；不构成投资建议。"]
     with open(out,"w",encoding="utf-8") as f: f.write("\n".join(L)+"\n")
     print("Report:",out)
 

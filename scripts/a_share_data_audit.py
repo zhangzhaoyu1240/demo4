@@ -38,6 +38,30 @@ def probe_akshare():
     except Exception as e:
         record("腾讯沪深A股快照 stock_zh_a_spot_tx", "FAIL", repr(e))
 
+    # Independent Sina quote source and daily-history fallback.
+    try:
+        df = ak.stock_zh_a_spot_sina()
+        if df is None:
+            raise RuntimeError("返回 None")
+        record("新浪A股快照 stock_zh_a_spot_sina", "PASS" if not df.empty else "EMPTY",
+               "字段=" + ", ".join(map(str, df.columns)),
+               rows=len(df), columns=list(map(str, df.columns)),
+               note="独立于腾讯的公开快照源；需核对沪深主板过滤及市值/换手率字段是否齐全。")
+    except Exception as e:
+        record("新浪A股快照 stock_zh_a_spot_sina", "FAIL", repr(e))
+    try:
+        df = ak.stock_zh_a_hist_sina(symbol="sh600000", period="daily",
+                                     start_date=(NOW.date()-timedelta(days=30)).strftime("%Y%m%d"),
+                                     end_date=NOW.date().strftime("%Y%m%d"), adjust="")
+        if df is None:
+            raise RuntimeError("返回 None")
+        record("新浪历史日线 stock_zh_a_hist_sina", "PASS" if not df.empty else "EMPTY",
+               "浦发银行样本；字段=" + ", ".join(map(str, df.columns)),
+               rows=len(df), columns=list(map(str, df.columns)),
+               note="作为BaoStock日线备用源；字段映射需在实际运行中核验。")
+    except Exception as e:
+        record("新浪历史日线 stock_zh_a_hist_sina", "FAIL", repr(e))
+
     # Sector and theme breadth.
     for label, fn_name in [
         ("行业列表 stock_board_industry_name_ths", "stock_board_industry_name_ths"),
@@ -124,7 +148,7 @@ def probe_baostock():
             # Probe 5-minute bars. Availability and history depth are empirically checked, not assumed.
             rs5 = bs.query_history_k_data_plus(
                 "sh.600000", "date,time,code,open,high,low,close,volume,amount",
-                start_date=(NOW.date()-timedelta(days=7)).isoformat(),
+                start_date=(NOW.date()-timedelta(days=30)).isoformat(),
                 end_date=NOW.date().isoformat(), frequency="5", adjustflag="3")
             if rs5.error_code != "0":
                 raise RuntimeError("5分钟接口错误："+rs5.error_msg)
@@ -132,7 +156,7 @@ def probe_baostock():
             while rs5.next():
                 rows5.append(rs5.get_row_data())
             record("BaoStock 5分钟历史探测", "PASS" if rows5 else "EMPTY",
-                   "浦发银行样本；最近7日查询；字段="+", ".join(rs5.fields),
+                   "浦发银行样本；最近30日查询；字段="+", ".join(rs5.fields),
                    rows=len(rows5), columns=list(rs5.fields),
                    note="只验证接口是否返回数据；不代表具有足够长历史或Level-2逐笔委托。")
         finally:
@@ -195,7 +219,7 @@ def main():
         lines.append("")
     lines += [
         "## 结论边界",
-        "- 免费行情快照、同花顺板块列表、同花顺平台资金流向、公告列表、龙虎榜和历史日线/分钟线分别验证；某一接口成功不代表其他接口成功。",
+        "- 免费行情快照、同花顺板块列表、同花顺平台资金流向、公告列表、龙虎榜和历史日线/分钟线分别验证；某一接口成功不代表其他接口成功。",\n        "- 新浪快照与新浪历史日线作为腾讯/BaoStock之外的独立备选端点单独审计；快照字段若缺少市值或换手率，不可直接用于满足选股硬性条件。",
         "- 平台资金流向属于供应商统计口径，不等同交易所官方资金流。",
         "- 公告列表必须进一步按候选证券代码、公告时间和公告正文筛选；仅接口可用不等于公告完整核验。",
         "- 龙虎榜只在披露后核验；当日榜单不能用于当日尾盘决策。",

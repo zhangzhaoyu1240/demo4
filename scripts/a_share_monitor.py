@@ -237,7 +237,7 @@ def fetch_sina_quote_check(codes):
     if missing:
         raise RuntimeError("新浪快照缺少字段："+",".join(missing))
     d=df.copy()
-    d["代码"]=d["代码"].astype(str).str.extract(r"(\\d{6})",expand=False)
+    d["代码"]=d["代码"].astype(str).str.extract(r"(\d{6})",expand=False)
     for col in ("最新价","涨跌幅","成交额"):
         d[col]=d[col].map(num)
     return d[d["代码"].isin(set(map(str,codes)))].copy()

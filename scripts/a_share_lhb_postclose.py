@@ -43,7 +43,7 @@ def main():
     except Exception as e:
         lines += ["## 状态：获取失败",f"- {type(e).__name__}: {e}","- 未用旧数据冒充当日数据；请稍后重试或核对交易所官网交易公开信息。"]
     with open(out,"w",encoding="utf-8") as f:
-        f.write("\\n".join(lines)+"\\n")
+        f.write("\n".join(lines)+"\n")
     print("Report:",out)
 
 if __name__=="__main__":

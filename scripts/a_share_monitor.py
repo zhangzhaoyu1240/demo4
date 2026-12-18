@@ -45,7 +45,7 @@ def get_tdx():
                 amt=num(q.get("amount")); vol=num(q.get("vol"))
                 if np.isfinite(p) and p>0 and np.isfinite(amt) and amt>0:
                     rows.append({"代码":c,"名称":names.get(c,""),"最新价":p,"涨跌幅":(p/prev-1)*100 if prev>0 else np.nan,"成交额":amt,"成交量":vol})
-            snap=pd.DataFrame(rows); enriched=[]
+            snap=pd.DataFrame(rows);\n            if snap.empty or "成交额" not in snap.columns: raise RuntimeError("通达信未返回含成交额字段的有效行情快照")\n            enriched=[]
             for _,r in snap.sort_values("成交额",ascending=False).head(150).iterrows():
                 try:
                     m=1 if r["代码"].startswith(("600","601","603","605")) else 0
@@ -66,17 +66,44 @@ def get_tdx():
 
 def get_snapshot():
     errors=[]
+    # Tencent's newer all-A-share ranking endpoint, wrapped by current AKShare.
+    # Normalize only explicitly recognized fields; never infer market-cap units.
     try:
-        import efinance as ef
-        d=ef.stock.get_realtime_quotes(fs="沪深A股")
-        d=d.rename(columns={"股票代码":"代码","股票名称":"名称"})
-        need=["代码","名称","最新价","涨跌幅","成交额","换手率","总市值"]
-        if d is None or d.empty or any(c not in d.columns for c in need): raise RuntimeError("efinance返回字段不完整")
-        d["代码"]=d["代码"].astype(str).str.zfill(6)
-        for c in need[2:]: d[c]=d[c].map(num)
-        return d[d["代码"].map(mainboard)].copy(),"efinance公开沪深A股快照"
-    except Exception as e: errors.append(f"efinance：{type(e).__name__}: {e}")
-    try: return (*get_tdx(),)
+        import akshare as ak
+        raw=ak.stock_zh_a_spot_tx()
+        if raw is None or raw.empty:
+            raise RuntimeError("腾讯沪深行情返回空表")
+        raw=raw.copy()
+        aliases={
+            "代码":["代码","code","symbol","股票代码"],
+            "名称":["名称","name","股票名称"],
+            "最新价":["最新价","price","trade","last"],
+            "涨跌幅":["涨跌幅","change_rate","change_pct","changepercent","pct_chg"],
+            "成交额":["成交额","amount","turnover_amount"],
+            "换手率":["换手率","turnover_rate","turnoverratio"],
+            "总市值":["总市值","total_mv","total_market_cap"],
+            "成交量":["成交量","volume","vol"],
+        }
+        mapped={}
+        for target,choices in aliases.items():
+            src=next((x for x in choices if x in raw.columns),None)
+            if src is not None: mapped[target]=raw[src]
+        d=pd.DataFrame(mapped)
+        if "代码" not in d or "名称" not in d:
+            raise RuntimeError("腾讯字段缺少代码/名称，实际字段："+",".join(map(str,raw.columns)))
+        d["代码"]=d["代码"].astype(str).str.extract(r"(\\d{6})",expand=False)
+        for col in ("最新价","涨跌幅","成交额","换手率","总市值","成交量"):
+            if col in d: d[col]=d[col].map(num)
+        d=d[d["代码"].notna() & d["代码"].map(mainboard)].copy()
+        required=["最新价","涨跌幅","成交额","换手率","总市值"]
+        missing=[x for x in required if x not in d.columns or d[x].notna().sum()==0]
+        if missing:
+            raise RuntimeError("腾讯行情缺少可核验字段："+",".join(missing)+"；实际字段："+",".join(map(str,raw.columns)))
+        return d,"腾讯证券沪深A股行情（AKShare stock_zh_a_spot_tx）"
+    except Exception as e: errors.append(f"腾讯行情：{type(e).__name__}: {e}")
+    # Secondary source. Guard empty/partial responses before sorting or field access.
+    try:
+        return get_tdx()
     except Exception as e: errors.append(f"通达信：{type(e).__name__}: {e}")
     raise RuntimeError("；".join(errors))
 

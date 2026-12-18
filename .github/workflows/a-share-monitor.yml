@@ -1,10 +1,12 @@
 name: A-share Main Board Monitor
-run-name: A-share monitor validation run
+run-name: A-share monitor validation
 on:
   workflow_dispatch:
   push:
     paths:
-      - ".github/workflows/a-share-monitor.yml"\n      - "scripts/a_share_monitor.py"\n      - "requirements-a-share.txt"
+      - ".github/workflows/a-share-monitor.yml"
+      - "scripts/a_share_monitor.py"
+      - "requirements-a-share.txt"
   schedule:
     - cron: "35 6 * * 1-5"
 permissions:

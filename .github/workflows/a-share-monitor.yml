@@ -1,5 +1,5 @@
 name: A-share Main Board Monitor
-run-name: Manual test via repository update
+run-name: A-share monitor validation run
 on:
   workflow_dispatch:
   push:

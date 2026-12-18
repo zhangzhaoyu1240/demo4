@@ -43,7 +43,7 @@ def get_snapshot():
     # One fallback request to Sina. It lacks market cap and turnover; enrich
     # only the most liquid main-board candidates using per-stock basic info.
     try:
-        raw = ak.stock_zh_a_spot()
+        raw = ak.stock_zh_a_spot_sina()
         if raw is None or raw.empty:
             raise RuntimeError("新浪快照为空")
         raw = raw.copy()

@@ -1,0 +1,26 @@
+name: A-share Main Board Monitor
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "35 6 * * 1-5"
+permissions:
+  contents: read
+jobs:
+  screen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip && pip install -r requirements-a-share.txt
+      - run: python scripts/a_share_monitor.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a-share-report
+          path: reports/*.md
+          if-no-files-found: warn
+          retention-days: 30

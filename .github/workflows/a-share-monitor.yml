@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - ".github/workflows/a-share-monitor.yml"
+      - ".github/workflows/a-share-monitor.yml"\n      - "scripts/a_share_monitor.py"\n      - "requirements-a-share.txt"
   schedule:
     - cron: "35 6 * * 1-5"
 permissions:

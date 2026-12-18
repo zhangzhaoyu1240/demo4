@@ -10,7 +10,7 @@ on:
   schedule:
     - cron: "35 6 * * 1-5"
 permissions:
-  contents: read
+  contents: write
 jobs:
   screen:
     runs-on: ubuntu-latest
@@ -28,6 +28,18 @@ jobs:
           pip install -r requirements-a-share.txt
       - name: Run monitor
         run: python scripts/a_share_monitor.py
+      - name: Commit daily free-data archive
+        if: always()
+        run: |
+          if [ -d data/a_share_archive ] && [ -n "$(git status --porcelain data/a_share_archive)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/a_share_archive/
+            git commit -m "Archive A-share candidate pool and 5-minute bars"
+            git push
+          else
+            echo "No in-window market archive to commit."
+          fi
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4

@@ -1,4 +1,4 @@
-name: A-share Free Data Source Audit
+name: A-share Free Data Source Audit # validates independent Sina fallbacks
 run-name: A-share free data source and API audit
 on:
   workflow_dispatch:

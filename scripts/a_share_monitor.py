@@ -80,28 +80,39 @@ def get_snapshot():
         aliases={
             "代码":["代码","code","symbol","股票代码"],
             "名称":["名称","name","股票名称"],
-            "最新价":["最新价","price","trade","last"],
-            "涨跌幅":["涨跌幅","change_rate","change_pct","changepercent","pct_chg"],
-            "成交额":["成交额","amount","turnover_amount"],
-            "换手率":["换手率","turnover_rate","turnoverratio"],
-            "总市值":["总市值","total_mv","total_market_cap"],
+            "最新价":["最新价","zxj","price","trade","last"],
+            "涨跌幅":["涨跌幅","zdf","change_rate","change_pct","changepercent","pct_chg"],
+            "成交额":["成交额","amount","turnover_amount","turnover"],
+            "换手率":["换手率","hsl","turnover_rate","turnoverratio"],
+            "总市值":["总市值","zsz","total_mv","total_market_cap"],
             "成交量":["成交量","volume","vol"],
         }
-        mapped={}
+        mapped={}; source_columns={}
         for target,choices in aliases.items():
             src=next((x for x in choices if x in raw.columns),None)
-            if src is not None: mapped[target]=raw[src]
+            if src is not None:
+                mapped[target]=raw[src]; source_columns[target]=src
         d=pd.DataFrame(mapped)
         if "代码" not in d or "名称" not in d:
             raise RuntimeError("腾讯字段缺少代码/名称，实际字段："+",".join(map(str,raw.columns)))
-        d["代码"]=d["代码"].astype(str).str.extract(r"(\\d{6})",expand=False)
+        # The returned quote schema uses code/name/zxj/zdf/turnover/hsl/zsz.
+        # In this feed turnover is in 10-thousand RMB and zsz is in 100-million RMB.
+        d["代码"]=d["代码"].astype(str).str.extract(r"(\d{6})",expand=False)
         for col in ("最新价","涨跌幅","成交额","换手率","总市值","成交量"):
             if col in d: d[col]=d[col].map(num)
+        if source_columns.get("成交额")=="turnover":
+            d["成交额"]=d["成交额"]*10000
+        if source_columns.get("总市值")=="zsz":
+            d["总市值"]=d["总市值"]*1e8
         d=d[d["代码"].notna() & d["代码"].map(mainboard)].copy()
         required=["最新价","涨跌幅","成交额","换手率","总市值"]
         missing=[x for x in required if x not in d.columns or d[x].notna().sum()==0]
         if missing:
             raise RuntimeError("腾讯行情缺少可核验字段："+",".join(missing)+"；实际字段："+",".join(map(str,raw.columns)))
+        if d.empty:
+            raise RuntimeError("腾讯行情字段已识别，但沪深主板代码解析后为空；请检查代码格式")
+        if (d["总市值"]<=0).all() or (d["成交额"]<0).all():
+            raise RuntimeError("腾讯行情市值/成交额单位或数值校验失败")
         return d,"腾讯证券沪深A股行情（AKShare stock_zh_a_spot_tx）"
     except Exception as e: errors.append(f"腾讯行情：{type(e).__name__}: {e}")
     # Secondary source. Guard empty/partial responses before sorting or field access.

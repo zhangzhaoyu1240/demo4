@@ -1,0 +1,39 @@
+name: A-share Post-close LHB
+run-name: A-share same-day Dragon-Tiger report
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/a-share-lhb-postclose.yml"
+      - "scripts/a_share_lhb_postclose.py"
+      - "requirements-a-share.txt"
+  schedule:
+    # 18:30 Beijing time, after the usual post-close disclosure window begins.
+    - cron: "30 10 * * 1-5"
+permissions:
+  contents: read
+jobs:
+  lhb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-a-share.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-a-share.txt
+      - name: Fetch same-day post-close LHB
+        run: python scripts/a_share_lhb_postclose.py
+      - name: Upload LHB report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a-share-lhb-postclose
+          path: reports/a-share-lhb-*.md
+          if-no-files-found: warn
+          retention-days: 30

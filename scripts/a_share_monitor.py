@@ -179,6 +179,59 @@ def previous_lhb(candidate_codes):
     latest=d["_date"].max()
     return d[d["_date"].eq(latest)].drop(columns=["_date"]),latest.strftime("%Y-%m-%d")
 
+def archive_candidate_pool(pool, technical_rows):
+    """Persist the 14:35 candidate universe and same-day 5-minute bars for future research."""
+    if not (14*60+25 <= now.hour*60+now.minute <= 14*60+50):
+        return "未归档：当前不在北京时间14:25—14:50采集窗口，避免把盘后静态行情当作尾盘样本。"
+    import baostock as bs
+    folder="data/a_share_archive"
+    os.makedirs(folder,exist_ok=True)
+    stamp=now.strftime("%Y%m%d")
+    snapshot=pool.copy()
+    snapshot["采集时间"]=now.isoformat()
+    snapshot["行情日期"]=stamp
+    if technical_rows:
+        snapshot=snapshot.merge(pd.DataFrame(technical_rows),on="代码",how="left")
+    candidate_path=f"{folder}/candidates_{stamp}.csv"
+    snapshot.to_csv(candidate_path,index=False,encoding="utf-8-sig")
+    minute_rows=[]
+    lg=bs.login()
+    if lg.error_code!="0":
+        raise RuntimeError("BaoStock登录失败，候选快照已保存但分钟线未归档："+str(lg.error_msg))
+    try:
+        cal=bs.query_trade_dates(start_date=now.strftime("%Y-%m-%d"),end_date=now.strftime("%Y-%m-%d"))
+        calendar_rows=[]
+        while cal.next():
+            calendar_rows.append(cal.get_row_data())
+        if not calendar_rows or len(calendar_rows[0])<2 or str(calendar_rows[0][1])!="1":
+            return "候选快照已保存；BaoStock交易日历未确认今天为交易日，跳过分钟线归档。"
+        for rank, (_, row) in enumerate(pool.iterrows(),1):
+            code=str(row["代码"]).zfill(6)
+            market="sh." if code.startswith(("600","601","603","605")) else "sz."
+            try:
+                rs=bs.query_history_k_data_plus(
+                    market+code,"date,time,code,open,high,low,close,volume,amount",
+                    start_date=stamp[:4]+"-"+stamp[4:6]+"-"+stamp[6:],
+                    end_date=stamp[:4]+"-"+stamp[4:6]+"-"+stamp[6:],
+                    frequency="5",adjustflag="3")
+                if rs.error_code!="0":
+                    continue
+                while rs.next():
+                    item=dict(zip(rs.fields,rs.get_row_data()))
+                    item["snapshot_time"]=now.isoformat()
+                    item["candidate_rank_by_amount"]=rank
+                    minute_rows.append(item)
+                time.sleep(.08)
+            except Exception:
+                continue
+    finally:
+        bs.logout()
+    bars_path=f"{folder}/bars5m_{stamp}.csv"
+    cols=["date","time","code","open","high","low","close","volume","amount","snapshot_time","candidate_rank_by_amount"]
+    pd.DataFrame(minute_rows,columns=cols).to_csv(bars_path,index=False,encoding="utf-8-sig")
+    return f"已保存{len(snapshot)}只基础候选、{len(minute_rows)}条5分钟K线；文件：{candidate_path}、{bars_path}。缺失分钟线不补零。"
+
+
 def indicators(h):
     for c in ("收盘","最高","最低"): h[c]=h[c].map(num)
     h=h.dropna(subset=["收盘","最高","最低"])
@@ -213,17 +266,28 @@ def fetch_market_context():
     return result
 
 def fetch_candidate_notices(codes):
-    """Fetch public notice index once and retain exact candidate-code matches."""
+    """Fetch the public notice index and report its coverage before exact-code matching."""
     import akshare as ak
-    df = ak.stock_notice_report(symbol="全部")
+    df=ak.stock_notice_report(symbol="全部")
     if df is None or df.empty:
         raise RuntimeError("公告接口返回空表")
-    code_col = next((x for x in ("代码", "证券代码", "股票代码") if x in df.columns), None)
+    code_col=next((x for x in ("代码","证券代码","股票代码") if x in df.columns),None)
     if not code_col:
-        raise RuntimeError("公告列表缺少证券代码字段：" + ",".join(map(str, df.columns)))
-    d = df.copy()
-    d[code_col] = d[code_col].astype(str).str.extract(r"(\d{6})", expand=False)
-    d = d[d[code_col].isin(set(map(str, codes)))]
+        raise RuntimeError("公告列表缺少证券代码字段："+",".join(map(str,df.columns)))
+    d=df.copy()
+    d[code_col]=d[code_col].astype(str).str.extract(r"(\d{6})",expand=False)
+    all_rows=len(d)
+    date_col=next((x for x in ("公告日期","日期","发布时间") if x in d.columns),None)
+    date_min=date_max="未提供"
+    if date_col:
+        dates=pd.to_datetime(d[date_col],errors="coerce").dropna()
+        if not dates.empty:
+            date_min=dates.min().strftime("%Y-%m-%d")
+            date_max=dates.max().strftime("%Y-%m-%d")
+    d=d[d[code_col].isin(set(map(str,codes)))].copy()
+    d.attrs["source_rows"]=all_rows
+    d.attrs["source_date_range"]=f"{date_min}至{date_max}"
+    d.attrs["matched_codes"]=sorted(d[code_col].dropna().astype(str).unique().tolist())
     return d
 
 def fetch_sina_quote_check(codes):
@@ -273,7 +337,8 @@ def run():
             clean=~s["名称"].astype(str).str.contains(r"ST|退",case=False)
             p=s[s["代码"].map(mainboard)&clean].copy()
             p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False).head(25)
-            picks=[]; skipped=0; end=now.date(); start=end-timedelta(days=150)
+            picks=[]; skipped=0; technical_rows=[]; archive_note="未执行"
+            end=now.date(); start=end-timedelta(days=150)
             for _,r in p.iterrows():
                 try:
                     h=history(r["代码"],start,end)
@@ -283,10 +348,15 @@ def run():
                     if z is None: skipped+=1; continue
                     atr,rsi,mh,k,d,m5,m10,m20=z; price=float(r["最新价"])
                     score=(2 if price>m5>m10 else 0)+(2 if price>m20 else 0)+(mh>0)+(45<=rsi<=75)+(k>d)+(r["涨跌幅"]>0)
+                    technical_rows.append({"代码":str(r["代码"]),"技术评分":score,"ATR14":atr,"RSI14":rsi,"MACD柱":mh,"K":k,"D":d,"MA5":m5,"MA10":m10,"MA20":m20})
                     if score>=5: picks.append((score,r,price,atr,rsi,mh,k,d,m5,m10,m20))
                     time.sleep(.15)
                 except Exception: skipped+=1
             picks.sort(key=lambda x:(x[0],x[1]["成交额"]),reverse=True)
+            try:
+                archive_note=archive_candidate_pool(p,technical_rows)
+            except Exception as ae:
+                archive_note=f"归档异常：{type(ae).__name__}: {ae}"
             lhb_rows=pd.DataFrame(); lhb_date=None; lhb_error=None
             market_context={"industry":None,"concept":None,"errors":[]}
             notice_rows=pd.DataFrame(); notice_error=None
@@ -311,7 +381,9 @@ def run():
                     notice_error=f"{type(ne).__name__}: {ne}"
             L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只。",
                 "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
-                "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",""]
+                "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
+                f"- 历史样本归档：{archive_note}",
+                "- 归档仅收集14:25—14:50运行窗口内的基础候选池及当日BaoStock 5分钟K线；不把未返回的分钟数据补零。",""]
             if picks:
                 L += ["## 行业与题材资金环境（同花顺）"]
                 L += describe_flow(market_context.get("industry"), "行业")
@@ -334,8 +406,10 @@ def run():
                 if notice_error:
                     L += ["- 公告获取失败："+notice_error, "- 不以缺失数据推断为没有公告。",""]
                 elif notice_rows.empty:
-                    L += ["- 公告列表中未匹配到候选股票代码；不代表不存在尚未收录或接口遗漏的公告。",""]
+                    L += [f"- 公告接口返回{notice_rows.attrs.get('source_rows','未知')}条记录，覆盖日期{notice_rows.attrs.get('source_date_range','未知')}；候选股未匹配到记录。",
+                          "- 这只表示本次公开列表未匹配，不代表不存在公告；公告正文仍需按候选证券代码在交易所/巨潮资讯原文复核。",""]
                 else:
+                    L.append(f"- 公告接口总记录数：{notice_rows.attrs.get('source_rows','未知')}；覆盖日期：{notice_rows.attrs.get('source_date_range','未知')}；匹配证券：{','.join(notice_rows.attrs.get('matched_codes',[])) or '无'}。")
                     code_col=next(x for x in ("代码","证券代码","股票代码") if x in notice_rows.columns)
                     for _, nr in notice_rows.head(20).iterrows():
                         title=next((nr.get(x) for x in ("公告标题","标题","公告名称") if x in notice_rows.columns), "公告标题缺失")

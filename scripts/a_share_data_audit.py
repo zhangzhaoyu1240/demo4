@@ -40,8 +40,8 @@ def probe_akshare():
 
     # Sector and theme breadth.
     for label, fn_name in [
-        ("行业列表 stock_board_industry_name_em", "stock_board_industry_name_em"),
-        ("概念列表 stock_board_concept_name_em", "stock_board_concept_name_em"),
+        ("行业列表 stock_board_industry_name_ths", "stock_board_industry_name_ths"),
+        ("概念列表 stock_board_concept_name_ths", "stock_board_concept_name_ths"),
     ]:
         try:
             fn = getattr(ak, fn_name)
@@ -56,8 +56,8 @@ def probe_akshare():
 
     # Fund flow endpoints. These are platform-calculated public statistics, not exchange-certified flows.
     for label, fn_name in [
-        ("行业资金流向 stock_fund_flow_industry", "stock_fund_flow_industry"),
-        ("概念资金流向 stock_fund_flow_concept", "stock_fund_flow_concept"),
+        ("行业资金流向 stock_fund_flow_industry_ths", "stock_fund_flow_industry_ths"),
+        ("概念资金流向 stock_fund_flow_concept_ths", "stock_fund_flow_concept_ths"),
     ]:
         try:
             fn = getattr(ak, fn_name)
@@ -195,7 +195,7 @@ def main():
         lines.append("")
     lines += [
         "## 结论边界",
-        "- 免费行情快照、板块列表、平台资金流向、公告列表、龙虎榜和历史日线/分钟线分别验证；某一接口成功不代表其他接口成功。",
+        "- 免费行情快照、同花顺板块列表、同花顺平台资金流向、公告列表、龙虎榜和历史日线/分钟线分别验证；某一接口成功不代表其他接口成功。",
         "- 平台资金流向属于供应商统计口径，不等同交易所官方资金流。",
         "- 公告列表必须进一步按候选证券代码、公告时间和公告正文筛选；仅接口可用不等于公告完整核验。",
         "- 龙虎榜只在披露后核验；当日榜单不能用于当日尾盘决策。",

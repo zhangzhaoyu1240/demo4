@@ -1,4 +1,5 @@
 name: A-share Main Board Monitor
+run-name: Manual test via repository update
 on:
   workflow_dispatch:
   push:

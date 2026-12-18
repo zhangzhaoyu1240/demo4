@@ -175,6 +175,55 @@ def indicators(h):
     if not np.isfinite(atr) or atr<=0: return None
     return atr,rsi.iloc[-1],(dif-dea).iloc[-1],k.iloc[-1],d.iloc[-1],*ma
 
+def fetch_market_context():
+    """Fetch THS sector/theme flow snapshots. Each source fails independently."""
+    import akshare as ak
+    result = {"industry": None, "concept": None, "errors": []}
+    for key, fn_name in (("industry", "stock_fund_flow_industry_ths"),
+                         ("concept", "stock_fund_flow_concept_ths")):
+        try:
+            fn = getattr(ak, fn_name)
+            df = fn(symbol="即时")
+            if df is None or df.empty:
+                raise RuntimeError("返回空表")
+            result[key] = df.copy()
+        except Exception as e:
+            result["errors"].append(f"{key}({fn_name}): {type(e).__name__}: {e}")
+    return result
+
+def fetch_candidate_notices(codes):
+    """Fetch public notice index once and retain exact candidate-code matches."""
+    import akshare as ak
+    df = ak.stock_notice_report(symbol="全部")
+    if df is None or df.empty:
+        raise RuntimeError("公告接口返回空表")
+    code_col = next((x for x in ("代码", "证券代码", "股票代码") if x in df.columns), None)
+    if not code_col:
+        raise RuntimeError("公告列表缺少证券代码字段：" + ",".join(map(str, df.columns)))
+    d = df.copy()
+    d[code_col] = d[code_col].astype(str).str.extract(r"(\\d{6})", expand=False)
+    d = d[d[code_col].isin(set(map(str, codes)))]
+    return d
+
+def describe_flow(df, label):
+    if df is None or df.empty:
+        return [f"- {label}：本次未取得有效数据，不以缺失值代替0。"]
+    name_col = next((x for x in ("行业", "概念", "板块") if x in df.columns), None)
+    net_col = next((x for x in ("净额", "净流入", "主力净流入") if x in df.columns), None)
+    pct_col = next((x for x in ("行业-涨跌幅", "概念-涨跌幅", "涨跌幅") if x in df.columns), None)
+    if not name_col or not net_col:
+        return [f"- {label}：接口有返回，但缺少可识别的名称/净额字段；字段={','.join(map(str, df.columns))}"]
+    d = df.copy()
+    d["_net"] = d[net_col].map(num)
+    d = d.dropna(subset=["_net"]).sort_values("_net", ascending=False).head(5)
+    lines = [f"- {label}净额靠前（同花顺平台统计口径，原始单位）："]
+    if d.empty:
+        lines.append("  - 无可解析数值；不推断为资金流入/流出为0。")
+    for _, row in d.iterrows():
+        pct = f"，涨跌幅{row[pct_col]}" if pct_col and pd.notna(row.get(pct_col)) else ""
+        lines.append(f"  - {row[name_col]}：净额{row[net_col]}{pct}")
+    return lines
+
 def run():
     L=["# 沪深主板尾盘隔夜观察",f"- 报告生成时间：{now:%F %T}（北京时间）","- 不自动下单；快照请求时间不等于交易所逐笔时间戳。",""]
     if now.weekday()>4: L+=["## 结果：非交易日","周末跳过。"]
@@ -202,14 +251,47 @@ def run():
                 except Exception: skipped+=1
             picks.sort(key=lambda x:(x[0],x[1]["成交额"]),reverse=True)
             lhb_rows=pd.DataFrame(); lhb_date=None; lhb_error=None
+            market_context={"industry":None,"concept":None,"errors":[]}
+            notice_rows=pd.DataFrame(); notice_error=None
             if picks:
+                codes=[x[1]["代码"] for x in picks[:5]]
                 try:
-                    lhb_rows,lhb_date=previous_lhb([x[1]["代码"] for x in picks[:5]])
+                    lhb_rows,lhb_date=previous_lhb(codes)
                 except Exception as le:
                     lhb_error=f"{type(le).__name__}: {le}"
+                try:
+                    market_context=fetch_market_context()
+                except Exception as me:
+                    market_context["errors"].append(f"{type(me).__name__}: {me}")
+                try:
+                    notice_rows=fetch_candidate_notices(codes)
+                except Exception as ne:
+                    notice_error=f"{type(ne).__name__}: {ne}"
             L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只。",
                 "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
-                "- 技术指标使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",""]
+                "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",""]
+            if picks:
+                L += ["## 行业与题材资金环境（同花顺）"]
+                L += describe_flow(market_context.get("industry"), "行业")
+                L += describe_flow(market_context.get("concept"), "概念")
+                for err in market_context.get("errors", []):
+                    L.append("- 数据源异常："+err)
+                L.append("- 资金流向为平台统计口径，不能视为交易所官方逐笔资金流。")
+                L.append("")
+                L.append("## 候选股公告核验")
+                if notice_error:
+                    L += ["- 公告获取失败："+notice_error, "- 不以缺失数据推断为没有公告。",""]
+                elif notice_rows.empty:
+                    L += ["- 公告列表中未匹配到候选股票代码；不代表不存在尚未收录或接口遗漏的公告。",""]
+                else:
+                    code_col=next(x for x in ("代码","证券代码","股票代码") if x in notice_rows.columns)
+                    for _, nr in notice_rows.head(20).iterrows():
+                        title=next((nr.get(x) for x in ("公告标题","标题","公告名称") if x in notice_rows.columns), "公告标题缺失")
+                        date=next((nr.get(x) for x in ("公告日期","日期","发布时间") if x in notice_rows.columns), "日期缺失")
+                        name=next((nr.get(x) for x in ("名称","证券简称") if x in notice_rows.columns), "")
+                        L.append(f"- {nr.get(code_col,'')} {name}｜{date}｜{title}")
+                    L.append("- 公告列表匹配仅为初筛，仍需打开原文核验公告内容及发布时间。")
+                    L.append("")
             if lhb_error:
                 L += ["## 龙虎榜核验","- 最近已披露龙虎榜获取失败："+lhb_error,"- 不以缺失数据推断股票未上榜。",""]
             elif picks and lhb_rows.empty:
@@ -225,7 +307,7 @@ def run():
                     f"- 机械观察区间：买入{fmt(pr*.997)}—{fmt(pr*1.003)}；次日止盈{fmt(pr+a)}/{fmt(pr+1.8*a)}；风险退出{fmt(max(pr-1.5*a,pr*.97))}。",
                     "- 价格不是盘口支撑阻力确认价，须券商端复核；偏离、公告异常、盘口薄弱或临近涨跌停则放弃。",""]
         except Exception as e: L+=["## 结果：数据不足，空仓观察",f"- 错误：{type(e).__name__}: {e}","- 必要字段未核实，不输出股票及买卖价。"]
-    L+=["## 数据边界","- 免费数据可能延迟、限流或变更；无逐笔/Level-2行情。","- 主源腾讯证券公开快照（AKShare封装），备用通达信公开服务器；历史日线改用BaoStock。","- 未接入完整盘中资金流、实时行业题材强度及公告全量核验；当日龙虎榜另由盘后任务补充。","- 未做历史回测和样本外验证，不提供上涨概率。","- A股T+1、跳空、涨跌停、滑点及费用均影响成交；不构成投资建议。"]
+    L+=["## 数据边界","- 免费数据可能延迟、限流或变更；无逐笔/Level-2行情。\n- 主行情源腾讯；历史日线主源BaoStock，失败时尝试新浪历史日线；行业/概念资金流使用同花顺THS接口；公告与龙虎榜使用公开列表接口。","- 主源腾讯证券公开快照（AKShare封装），备用通达信公开服务器；历史日线改用BaoStock。","- 未接入完整盘中资金流、实时行业题材强度及公告全量核验；当日龙虎榜另由盘后任务补充。","- 未做历史回测和样本外验证，不提供上涨概率。","- A股T+1、跳空、涨跌停、滑点及费用均影响成交；不构成投资建议。"]
     with open(out,"w",encoding="utf-8") as f: f.write("\n".join(L)+"\n")
     print("Report:",out)
 

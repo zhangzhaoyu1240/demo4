@@ -137,6 +137,27 @@ def history(code,start,end):
         return h.rename(columns={"date":"日期","open":"开盘","high":"最高","low":"最低","close":"收盘"})
     finally: bs.logout()
 
+def previous_lhb(candidate_codes):
+    """Return the most recent available pre-today LHB rows for the candidate set."""
+    import akshare as ak
+    end=now.date()-timedelta(days=1)
+    start=end-timedelta(days=10)
+    df=ak.stock_lhb_detail_em(start_date=start.strftime("%Y%m%d"),end_date=end.strftime("%Y%m%d"))
+    if df is None or df.empty:
+        return pd.DataFrame(), None
+    code_col=next((x for x in ("代码","证券代码","股票代码") if x in df.columns),None)
+    date_col=next((x for x in ("上榜日期","交易日期","龙虎榜日期","上榜日") if x in df.columns),None)
+    if not code_col or not date_col:
+        raise RuntimeError("龙虎榜返回缺少代码/日期字段："+",".join(map(str,df.columns)))
+    d=df.copy()
+    d[code_col]=d[code_col].astype(str).str.extract(r"(\d{6})",expand=False)
+    d["_date"]=pd.to_datetime(d[date_col],errors="coerce")
+    d=d[d[code_col].isin(set(map(str,candidate_codes))) & d["_date"].notna()]
+    if d.empty:
+        return d, None
+    latest=d["_date"].max()
+    return d[d["_date"].eq(latest)].drop(columns=["_date"]),latest.strftime("%Y-%m-%d")
+
 def indicators(h):
     for c in ("收盘","最高","最低"): h[c]=h[c].map(num)
     h=h.dropna(subset=["收盘","最高","最低"])
@@ -180,9 +201,21 @@ def run():
                     time.sleep(.15)
                 except Exception: skipped+=1
             picks.sort(key=lambda x:(x[0],x[1]["成交额"]),reverse=True)
+            lhb_rows=pd.DataFrame(); lhb_date=None; lhb_error=None
+            if picks:
+                try:
+                    lhb_rows,lhb_date=previous_lhb([x[1]["代码"] for x in picks[:5]])
+                except Exception as le:
+                    lhb_error=f"{type(le).__name__}: {le}"
             L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只。",
                 "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
                 "- 技术指标使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",""]
+            if lhb_error:
+                L += ["## 龙虎榜核验","- 最近已披露龙虎榜获取失败："+lhb_error,"- 不以缺失数据推断股票未上榜。",""]
+            elif picks and lhb_rows.empty:
+                L += ["## 龙虎榜核验","- 最近可查询的已披露龙虎榜中，候选股未查到记录；这不代表当日盘后榜单已发布。",""]
+            elif not lhb_rows.empty:
+                L += [f"## 最近已披露龙虎榜（数据日期：{lhb_date}）","- 仅展示入选候选股的匹配记录；此处不是当日尚未公布的龙虎榜。","\x60\x60\x60text",lhb_rows.to_string(index=False),"\x60\x60\x60",""]
             if not picks: L+=["## 结果：空仓观察","无标的同时通过筛选，不为凑数交易。"]
             for i,x in enumerate(picks[:5],1):
                 sc,r,pr,a,rs,mh,k,d,m5,m10,m20=x
@@ -192,7 +225,7 @@ def run():
                     f"- 机械观察区间：买入{fmt(pr*.997)}—{fmt(pr*1.003)}；次日止盈{fmt(pr+a)}/{fmt(pr+1.8*a)}；风险退出{fmt(max(pr-1.5*a,pr*.97))}。",
                     "- 价格不是盘口支撑阻力确认价，须券商端复核；偏离、公告异常、盘口薄弱或临近涨跌停则放弃。",""]
         except Exception as e: L+=["## 结果：数据不足，空仓观察",f"- 错误：{type(e).__name__}: {e}","- 必要字段未核实，不输出股票及买卖价。"]
-    L+=["## 数据边界","- 免费数据可能延迟、限流或变更；无逐笔/Level-2行情。","- 主源efinance，独立备用通达信公开服务器；历史日线改用BaoStock。","- 未接入完整盘中资金流、实时行业题材强度、公告及龙虎榜全量核验。","- 未做历史回测和样本外验证，不提供上涨概率。","- A股T+1、跳空、涨跌停、滑点及费用均影响成交；不构成投资建议。"]
+    L+=["## 数据边界","- 免费数据可能延迟、限流或变更；无逐笔/Level-2行情。","- 主源腾讯证券公开快照（AKShare封装），备用通达信公开服务器；历史日线改用BaoStock。","- 未接入完整盘中资金流、实时行业题材强度及公告全量核验；当日龙虎榜另由盘后任务补充。","- 未做历史回测和样本外验证，不提供上涨概率。","- A股T+1、跳空、涨跌停、滑点及费用均影响成交；不构成投资建议。"]
     with open(out,"w",encoding="utf-8") as f: f.write("\n".join(L)+"\n")
     print("Report:",out)
 

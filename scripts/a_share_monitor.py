@@ -222,7 +222,7 @@ def fetch_candidate_notices(codes):
     if not code_col:
         raise RuntimeError("公告列表缺少证券代码字段：" + ",".join(map(str, df.columns)))
     d = df.copy()
-    d[code_col] = d[code_col].astype(str).str.extract(r"(\\d{6})", expand=False)
+    d[code_col] = d[code_col].astype(str).str.extract(r"(\d{6})", expand=False)
     d = d[d[code_col].isin(set(map(str, codes)))]
     return d
 

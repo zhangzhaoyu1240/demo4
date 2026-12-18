@@ -122,20 +122,41 @@ def get_snapshot():
     raise RuntimeError("；".join(errors))
 
 def history(code,start,end):
-    import baostock as bs
-    c=("sh." if str(code).startswith(("600","601","603","605")) else "sz.")+str(code)
-    lg=bs.login()
-    if lg.error_code!="0": raise RuntimeError(lg.error_msg)
+    """Daily bars: BaoStock primary, Sina historical bars as independent fallback."""
+    errors=[]
     try:
-        rs=bs.query_history_k_data_plus(c,"date,open,high,low,close,volume,amount,turn,tradestatus,pctChg",
-            start_date=start.strftime("%Y-%m-%d"),end_date=end.strftime("%Y-%m-%d"),frequency="d",adjustflag="1")
-        if rs.error_code!="0": raise RuntimeError(rs.error_msg)
-        rows=[]
-        while rs.next(): rows.append(rs.get_row_data())
-        if not rows: return pd.DataFrame()
-        h=pd.DataFrame(rows,columns=rs.fields)
-        return h.rename(columns={"date":"日期","open":"开盘","high":"最高","low":"最低","close":"收盘"})
-    finally: bs.logout()
+        import baostock as bs
+        c=("sh." if str(code).startswith(("600","601","603","605")) else "sz.")+str(code)
+        lg=bs.login()
+        if lg.error_code!="0": raise RuntimeError(lg.error_msg)
+        try:
+            rs=bs.query_history_k_data_plus(c,"date,open,high,low,close,volume,amount,turn,tradestatus,pctChg",
+                start_date=start.strftime("%Y-%m-%d"),end_date=end.strftime("%Y-%m-%d"),frequency="d",adjustflag="1")
+            if rs.error_code!="0": raise RuntimeError(rs.error_msg)
+            rows=[]
+            while rs.next(): rows.append(rs.get_row_data())
+            if rows:
+                h=pd.DataFrame(rows,columns=rs.fields)
+                return h.rename(columns={"date":"日期","open":"开盘","high":"最高","low":"最低","close":"收盘"})
+            raise RuntimeError("BaoStock返回空日线")
+        finally: bs.logout()
+    except Exception as e:
+        errors.append(f"BaoStock: {type(e).__name__}: {e}")
+    try:
+        import akshare as ak
+        prefix="sh" if str(code).startswith(("600","601","603","605")) else "sz"
+        df=ak.stock_zh_a_hist_sina(symbol=prefix+str(code),period="daily",
+                                  start_date=start.strftime("%Y%m%d"),end_date=end.strftime("%Y%m%d"),adjust="")
+        if df is None or df.empty: raise RuntimeError("新浪历史日线返回空表")
+        aliases={"日期":"date","开盘":"open","最高":"high","最低":"low","收盘":"close"}
+        for target,source in aliases.items():
+            if target not in df.columns and source in df.columns: df[target]=df[source]
+        missing=[x for x in ("日期","开盘","最高","最低","收盘") if x not in df.columns]
+        if missing: raise RuntimeError("新浪历史日线缺少字段："+",".join(missing))
+        return df
+    except Exception as e:
+        errors.append(f"新浪: {type(e).__name__}: {e}")
+    raise RuntimeError("；".join(errors))
 
 def previous_lhb(candidate_codes):
     """Return the most recent available pre-today LHB rows for the candidate set."""

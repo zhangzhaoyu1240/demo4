@@ -1,0 +1,36 @@
+name: A-share Free Data Source Audit
+run-name: A-share free data source and API audit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/a-share-data-audit.yml"
+      - "scripts/a_share_data_audit.py"
+      - "requirements-a-share.txt"
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-a-share.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-a-share.txt
+      - name: Probe free data sources and schemas
+        run: python scripts/a_share_data_audit.py
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a-share-data-source-audit
+          path: reports/a-share-data-audit-*.md
+          if-no-files-found: warn
+          retention-days: 30

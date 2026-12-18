@@ -87,7 +87,7 @@ def history(code,start,end):
     if lg.error_code!="0": raise RuntimeError(lg.error_msg)
     try:
         rs=bs.query_history_k_data_plus(c,"date,open,high,low,close,volume,amount,turn,tradestatus,pctChg",
-            start_date=start.strftime("%Y-%m-%d"),end_date=end.strftime("%Y-%m-%d"),frequency="d",adjustflag="2")
+            start_date=start.strftime("%Y-%m-%d"),end_date=end.strftime("%Y-%m-%d"),frequency="d",adjustflag="1")
         if rs.error_code!="0": raise RuntimeError(rs.error_msg)
         rows=[]
         while rs.next(): rows.append(rs.get_row_data())

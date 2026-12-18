@@ -45,7 +45,10 @@ def get_tdx():
                 amt=num(q.get("amount")); vol=num(q.get("vol"))
                 if np.isfinite(p) and p>0 and np.isfinite(amt) and amt>0:
                     rows.append({"代码":c,"名称":names.get(c,""),"最新价":p,"涨跌幅":(p/prev-1)*100 if prev>0 else np.nan,"成交额":amt,"成交量":vol})
-            snap=pd.DataFrame(rows);\n            if snap.empty or "成交额" not in snap.columns: raise RuntimeError("通达信未返回含成交额字段的有效行情快照")\n            enriched=[]
+            snap=pd.DataFrame(rows);
+            if snap.empty or "成交额" not in snap.columns:
+                raise RuntimeError("通达信未返回含成交额字段的有效行情快照")
+            enriched=[]
             for _,r in snap.sort_values("成交额",ascending=False).head(150).iterrows():
                 try:
                     m=1 if r["代码"].startswith(("600","601","603","605")) else 0

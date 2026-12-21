@@ -9,6 +9,7 @@ on:
       - "requirements-a-share.txt"
   schedule:
     - cron: "35 6 * * 1-5"
+# Manual execution trigger requested by the repository owner on 2026-12-21.
 permissions:
   contents: write
 jobs:

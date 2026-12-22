@@ -236,7 +236,8 @@ def archive_candidate_pool(pool, technical_rows, minute_pool=None):
             calendar_rows.append(cal.get_row_data())
         if not calendar_rows or len(calendar_rows[0])<2 or str(calendar_rows[0][1])!="1":
             return "候选快照已保存；BaoStock交易日历未确认今天为交易日，跳过分钟线归档。"
-        bars_source = minute_pool if minute_pool is not None else pool.head(5)\n        for rank, (_, row) in enumerate(bars_source.iterrows(),1):
+        bars_source = minute_pool if minute_pool is not None else pool.head(5)
+        for rank, (_, row) in enumerate(bars_source.iterrows(),1):
             code=str(row["代码"]).zfill(6)
             market="sh." if code.startswith(("600","601","603","605")) else "sz."
             try:

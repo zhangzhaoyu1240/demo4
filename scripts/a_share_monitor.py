@@ -49,7 +49,9 @@ def get_tdx():
             if snap.empty or "成交额" not in snap.columns:
                 raise RuntimeError("通达信未返回含成交额字段的有效行情快照")
             enriched=[]
-            for _,r in snap.sort_values("成交额",ascending=False).iterrows():
+            # TDX fallback: enrich only the top 150 stocks by turnover amount.
+            finance_pool=snap.sort_values("成交额",ascending=False).head(150)
+            for _,r in finance_pool.iterrows():
                 try:
                     m=1 if r["代码"].startswith(("600","601","603","605")) else 0
                     fi=api.get_finance_info(m,r["代码"]) or {}
@@ -337,8 +339,8 @@ def run():
             p=s[s["代码"].map(mainboard)&clean].copy()
             p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False)
             picks=[]; skipped=0; technical_rows=[]; tech_errors={}; archive_note="未执行"
-            # Limit expensive per-stock historical-indicator calculations to the top 100 by turnover amount.
-            analysis_pool=p.head(100).copy()
+            # Limit per-stock historical-indicator calculations to the top 150 after base screening.
+            analysis_pool=p.head(150).copy()
             end=now.date(); start=end-timedelta(days=180)
             for _,r in analysis_pool.iterrows():
                 code=str(r["代码"])
@@ -394,12 +396,12 @@ def run():
                 except Exception as ne:
                     notice_error=f"{type(ne).__name__}: {ne}"
             L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；按成交额排序取前{len(analysis_pool)}只做技术分析；技术通过：{len(picks)}只；日线跳过：{skipped}只.",
-                "- 范围：基础行情筛选覆盖本次快照中可识别的全部沪深主板股票；历史日线技术分析仅覆盖成交额前100只。",
+                "- 范围：基础行情筛选覆盖本次快照中可识别的全部沪深主板股票；技术分析仅覆盖基础筛选后按成交额排名前150只。通达信备用源补充股本/市值也仅处理成交额前150只。",
                 "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
                 "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
                 f"- 历史样本归档：{archive_note}",
                 "- 每次运行均保存基础候选及技术诊断；当日5分钟K线为尽力获取，非交易时段无分钟数据不影响选股。",""]
-            L += ["## 前100只技术分析诊断","- 下表仅用于解释筛选结果，不代表买入推荐。"]
+            L += ["## 前150只技术分析诊断","- 下表仅用于解释筛选结果，不代表买入推荐。"]
             if technical_rows:
                 td=pd.DataFrame(technical_rows)
                 for _,tr in td.iterrows():

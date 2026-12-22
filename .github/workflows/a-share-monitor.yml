@@ -10,17 +10,13 @@ on:
   schedule:
     - cron: "35 6 * * 1-5"
 # Manual execution trigger requested by the repository owner on 2026-12-21.
-# Additional on-demand execution requested on 2026-12-22.
-# Fresh manual run requested on 2026-12-22.
-concurrency:
-  group: a-share-monitor-${{ github.ref }}
-  cancel-in-progress: true
+# Additional on-demand execution requested on 2026-12-21 at 14:47 China time.
 permissions:
   contents: write
 jobs:
   screen:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,5 +50,3 @@ jobs:
           path: reports/*.md
           if-no-files-found: warn
           retention-days: 30
-# Fresh on-demand run requested on 2026-12-22 (second validation).
-# Fresh top-150 execution requested on 2026-12-22.

@@ -337,8 +337,10 @@ def run():
             p=s[s["代码"].map(mainboard)&clean].copy()
             p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False)
             picks=[]; skipped=0; technical_rows=[]; tech_errors={}; archive_note="未执行"
+            # Limit expensive per-stock historical-indicator calculations to the top 100 by turnover amount.
+            analysis_pool=p.head(100).copy()
             end=now.date(); start=end-timedelta(days=180)
-            for _,r in p.iterrows():
+            for _,r in analysis_pool.iterrows():
                 code=str(r["代码"])
                 try:
                     h=history(code,start,end)
@@ -358,7 +360,7 @@ def run():
                     technical_rows.append({"代码":code,"名称":str(r["名称"]),"技术评分":score,"ATR14":atr,"RSI14":rsi,"MACD柱":mh,"K":k,"D":d,"MA5":m5,"MA10":m10,"MA20":m20,"技术结论":"通过" if score>=5 else "未通过","未通过原因":"；".join(reasons) if reasons else "达到评分门槛"})
                     if score>=5: picks.append((score,r,price,atr,rsi,mh,k,d,m5,m10,m20))
                     if len(technical_rows)%50==0:
-                        print(f"Technical screening progress: {len(technical_rows)}/{len(p)}")
+                        print(f"Technical screening progress: {len(technical_rows)}/{len(analysis_pool)}")
                     time.sleep(.15)
                 except Exception as e:
                     skipped+=1
@@ -373,8 +375,8 @@ def run():
             market_context={"industry":None,"concept":None,"errors":[]}
             notice_rows=pd.DataFrame(); notice_error=None
             sina_rows=pd.DataFrame(); sina_error=None
-            if not p.empty:
-                codes=p["代码"].astype(str).tolist()
+            if not analysis_pool.empty:
+                codes=analysis_pool["代码"].astype(str).tolist()
                 try:
                     sina_rows=fetch_sina_quote_check(codes)
                 except Exception as se:
@@ -391,13 +393,13 @@ def run():
                     notice_rows=fetch_candidate_notices(codes)
                 except Exception as ne:
                     notice_error=f"{type(ne).__name__}: {ne}"
-            L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只。",
-                "- 范围：本次行情快照中可识别的全部沪深主板股票；不再设置150只或25只的候选截断。",
+            L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；按成交额排序取前{len(analysis_pool)}只做技术分析；技术通过：{len(picks)}只；日线跳过：{skipped}只.",
+                "- 范围：基础行情筛选覆盖本次快照中可识别的全部沪深主板股票；历史日线技术分析仅覆盖成交额前100只。",
                 "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
                 "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
                 f"- 历史样本归档：{archive_note}",
                 "- 每次运行均保存基础候选及技术诊断；当日5分钟K线为尽力获取，非交易时段无分钟数据不影响选股。",""]
-            L += ["## 基础候选逐股技术诊断","- 下表仅用于解释筛选结果，不代表买入推荐。"]
+            L += ["## 前100只技术分析诊断","- 下表仅用于解释筛选结果，不代表买入推荐。"]
             if technical_rows:
                 td=pd.DataFrame(technical_rows)
                 for _,tr in td.iterrows():

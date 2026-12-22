@@ -336,11 +336,14 @@ def run():
             for c in req[2:]: s[c]=s[c].map(num)
             s["代码"]=s["代码"].astype(str).str.zfill(6)
             clean=~s["名称"].astype(str).str.contains(r"ST|退",case=False)
-            p=s[s["代码"].map(mainboard)&clean].copy()
-            p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False)
+            # Define the screening universe first: top 150 eligible Shanghai/Shenzhen main-board stocks by turnover.
+            # Apply every fundamental/liquidity/price filter only inside this fixed 150-stock universe.
+            eligible=s[s["代码"].map(mainboard)&clean].copy()
+            top150=eligible.sort_values("成交额",ascending=False).head(150).copy()
+            p=top150[top150["最新价"].gt(0)&top150["总市值"].between(3e9,15e9)&top150["成交额"].ge(5e7)&top150["换手率"].between(2,20)&top150["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False).copy()
             picks=[]; skipped=0; technical_rows=[]; tech_errors={}; archive_note="未执行"
-            # Limit per-stock historical-indicator calculations to the top 150 after base screening.
-            analysis_pool=p.head(150).copy()
+            # All stocks passing the base filters within the top-150 universe receive technical analysis.
+            analysis_pool=p.copy()
             end=now.date(); start=end-timedelta(days=180)
             for _,r in analysis_pool.iterrows():
                 code=str(r["代码"])
@@ -395,13 +398,13 @@ def run():
                     notice_rows=fetch_candidate_notices(codes)
                 except Exception as ne:
                     notice_error=f"{type(ne).__name__}: {ne}"
-            L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；按成交额排序取前{len(analysis_pool)}只做技术分析；技术通过：{len(picks)}只；日线跳过：{skipped}只.",
-                "- 范围：基础行情筛选覆盖本次快照中可识别的全部沪深主板股票；技术分析仅覆盖基础筛选后按成交额排名前150只。通达信备用源补充股本/市值也仅处理成交额前150只。",
+            L+=["## 筛选统计",f"- 快照：{len(s)}只；沪深主板非ST初始池：{len(eligible)}只；先按成交额取前150只；这150只中基础条件通过：{len(p)}只；技术分析：{len(analysis_pool)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只.",
+                "- 范围：先从本次行情快照中筛出沪深主板非ST股票，按成交额降序只取前150只；市值、成交额、换手率、涨跌幅等基础条件仅在这150只内执行；再对其中通过基础条件的股票逐只做技术分析。不会先对全市场做基础条件筛选后再扩展到150只。通达信备用源补充股本/市值也仅处理成交额前150只。",
                 "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
                 "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
                 f"- 历史样本归档：{archive_note}",
                 "- 每次运行均保存基础候选及技术诊断；当日5分钟K线为尽力获取，非交易时段无分钟数据不影响选股。",""]
-            L += ["## 前150只技术分析诊断","- 下表仅用于解释筛选结果，不代表买入推荐。"]
+            L += ["## 前150只范围内通过基础条件股票的技术分析诊断","- 下表只包含全市场成交额排名前150只中通过基础条件的股票；不代表买入推荐。"]
             if technical_rows:
                 td=pd.DataFrame(technical_rows)
                 for _,tr in td.iterrows():

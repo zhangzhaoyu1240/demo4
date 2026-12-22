@@ -49,7 +49,7 @@ def get_tdx():
             if snap.empty or "成交额" not in snap.columns:
                 raise RuntimeError("通达信未返回含成交额字段的有效行情快照")
             enriched=[]
-            for _,r in snap.sort_values("成交额",ascending=False).head(150).iterrows():
+            for _,r in snap.sort_values("成交额",ascending=False).iterrows():
                 try:
                     m=1 if r["代码"].startswith(("600","601","603","605")) else 0
                     fi=api.get_finance_info(m,r["代码"]) or {}
@@ -203,7 +203,8 @@ def archive_candidate_pool(pool, technical_rows):
             calendar_rows.append(cal.get_row_data())
         if not calendar_rows or len(calendar_rows[0])<2 or str(calendar_rows[0][1])!="1":
             return "候选快照已保存；BaoStock交易日历未确认今天为交易日，跳过分钟线归档。"
-        for rank, (_, row) in enumerate(pool.iterrows(),1):
+        minute_pool=pool.sort_values("成交额",ascending=False).head(100)
+        for rank, (_, row) in enumerate(minute_pool.iterrows(),1):
             code=str(row["代码"]).zfill(6)
             market="sh." if code.startswith(("600","601","603","605")) else "sz."
             try:
@@ -227,7 +228,7 @@ def archive_candidate_pool(pool, technical_rows):
     bars_path=f"{folder}/bars5m_{stamp}.csv"
     cols=["date","time","code","open","high","low","close","volume","amount","snapshot_time","candidate_rank_by_amount"]
     pd.DataFrame(minute_rows,columns=cols).to_csv(bars_path,index=False,encoding="utf-8-sig")
-    return f"已保存{len(snapshot)}只基础候选、{len(minute_rows)}条5分钟K线；文件：{candidate_path}、{bars_path}。缺失分钟线不补零。"
+    return f"已保存{len(snapshot)}只全量基础候选；对成交额前{len(minute_pool)}只尽力采集5分钟K线，共{len(minute_rows)}条。文件：{candidate_path}、{bars_path}。缺失分钟线不补零。"
 
 
 def indicators(h):
@@ -334,7 +335,7 @@ def run():
             s["代码"]=s["代码"].astype(str).str.zfill(6)
             clean=~s["名称"].astype(str).str.contains(r"ST|退",case=False)
             p=s[s["代码"].map(mainboard)&clean].copy()
-            p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False).head(25)
+            p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False)
             picks=[]; skipped=0; technical_rows=[]; tech_errors={}; archive_note="未执行"
             end=now.date(); start=end-timedelta(days=180)
             for _,r in p.iterrows():
@@ -356,6 +357,8 @@ def run():
                     if not (r["涨跌幅"]>0): reasons.append("当日涨幅不为正")
                     technical_rows.append({"代码":code,"名称":str(r["名称"]),"技术评分":score,"ATR14":atr,"RSI14":rsi,"MACD柱":mh,"K":k,"D":d,"MA5":m5,"MA10":m10,"MA20":m20,"技术结论":"通过" if score>=5 else "未通过","未通过原因":"；".join(reasons) if reasons else "达到评分门槛"})
                     if score>=5: picks.append((score,r,price,atr,rsi,mh,k,d,m5,m10,m20))
+                    if len(technical_rows)%50==0:
+                        print(f"Technical screening progress: {len(technical_rows)}/{len(p)}")
                     time.sleep(.15)
                 except Exception as e:
                     skipped+=1
@@ -389,6 +392,7 @@ def run():
                 except Exception as ne:
                     notice_error=f"{type(ne).__name__}: {ne}"
             L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只。",
+                "- 范围：本次行情快照中可识别的全部沪深主板股票；不再设置150只或25只的候选截断。",
                 "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
                 "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
                 f"- 历史样本归档：{archive_note}",

@@ -51,3 +51,4 @@ jobs:
           path: reports/*.md
           if-no-files-found: warn
           retention-days: 30
+# Fresh on-demand run requested on 2026-12-22 (second validation).

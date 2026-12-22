@@ -180,9 +180,7 @@ def previous_lhb(candidate_codes):
     return d[d["_date"].eq(latest)].drop(columns=["_date"]),latest.strftime("%Y-%m-%d")
 
 def archive_candidate_pool(pool, technical_rows):
-    """Persist the 14:35 candidate universe and same-day 5-minute bars for future research."""
-    if not (14*60+25 <= now.hour*60+now.minute <= 14*60+50):
-        return "未归档：当前不在北京时间14:25—14:50采集窗口，避免把盘后静态行情当作尾盘样本。"
+    """Persist the candidate snapshot and any available same-day 5-minute bars on every run."""
     import baostock as bs
     folder="data/a_share_archive"
     os.makedirs(folder,exist_ok=True)
@@ -327,124 +325,123 @@ def describe_flow(df, label):
 
 def run():
     L=["# 沪深主板尾盘隔夜观察",f"- 报告生成时间：{now:%F %T}（北京时间）","- 不自动下单；快照请求时间不等于交易所逐笔时间戳。",""]
-    if now.weekday()>4: L+=["## 结果：非交易日","周末跳过。"]
-    else:
-        try:
-            s,src=get_snapshot(); L.append(f"- 行情来源：{src}")
-            req=["代码","名称","最新价","涨跌幅","成交额","换手率","总市值"]
-            for c in req[2:]: s[c]=s[c].map(num)
-            s["代码"]=s["代码"].astype(str).str.zfill(6)
-            clean=~s["名称"].astype(str).str.contains(r"ST|退",case=False)
-            p=s[s["代码"].map(mainboard)&clean].copy()
-            p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False).head(25)
-            picks=[]; skipped=0; technical_rows=[]; archive_note="未执行"
-            end=now.date(); start=end-timedelta(days=150)
-            for _,r in p.iterrows():
-                try:
-                    h=history(r["代码"],start,end)
-                    if h.empty: skipped+=1; continue
-                    h=h[pd.to_datetime(h["日期"],errors="coerce").dt.date<end]
-                    z=indicators(h)
-                    if z is None: skipped+=1; continue
-                    atr,rsi,mh,k,d,m5,m10,m20=z; price=float(r["最新价"])
-                    score=(2 if price>m5>m10 else 0)+(2 if price>m20 else 0)+(mh>0)+(45<=rsi<=75)+(k>d)+(r["涨跌幅"]>0)
-                    technical_rows.append({"代码":str(r["代码"]),"技术评分":score,"ATR14":atr,"RSI14":rsi,"MACD柱":mh,"K":k,"D":d,"MA5":m5,"MA10":m10,"MA20":m20})
-                    if score>=5: picks.append((score,r,price,atr,rsi,mh,k,d,m5,m10,m20))
-                    time.sleep(.15)
-                except Exception: skipped+=1
-            picks.sort(key=lambda x:(x[0],x[1]["成交额"]),reverse=True)
+    try:
+        s,src=get_snapshot(); L.append(f"- 行情来源：{src}")
+        L.append("- 本次按手动触发时间立即执行；不受14:25—14:50或交易日时段限制。非交易时段以数据源最新可用行情及最近已完成日线分析，并标注数据边界。")
+        req=["代码","名称","最新价","涨跌幅","成交额","换手率","总市值"]
+        for c in req[2:]: s[c]=s[c].map(num)
+        s["代码"]=s["代码"].astype(str).str.zfill(6)
+        clean=~s["名称"].astype(str).str.contains(r"ST|退",case=False)
+        p=s[s["代码"].map(mainboard)&clean].copy()
+        p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False).head(25)
+        picks=[]; skipped=0; technical_rows=[]; archive_note="未执行"
+        end=now.date(); start=end-timedelta(days=150)
+        for _,r in p.iterrows():
             try:
-                archive_note=archive_candidate_pool(p,technical_rows)
-            except Exception as ae:
-                archive_note=f"归档异常：{type(ae).__name__}: {ae}"
-            lhb_rows=pd.DataFrame(); lhb_date=None; lhb_error=None
-            market_context={"industry":None,"concept":None,"errors":[]}
-            notice_rows=pd.DataFrame(); notice_error=None
-            sina_rows=pd.DataFrame(); sina_error=None
-            if picks:
-                codes=[x[1]["代码"] for x in picks[:5]]
-                try:
-                    sina_rows=fetch_sina_quote_check(codes)
-                except Exception as se:
-                    sina_error=f"{type(se).__name__}: {se}"
-                try:
-                    lhb_rows,lhb_date=previous_lhb(codes)
-                except Exception as le:
-                    lhb_error=f"{type(le).__name__}: {le}"
-                try:
-                    market_context=fetch_market_context()
-                except Exception as me:
-                    market_context["errors"].append(f"{type(me).__name__}: {me}")
-                try:
-                    notice_rows=fetch_candidate_notices(codes)
-                except Exception as ne:
-                    notice_error=f"{type(ne).__name__}: {ne}"
-            L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只。",
-                "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
-                "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
-                f"- 历史样本归档：{archive_note}",
-                "- 归档仅收集14:25—14:50运行窗口内的基础候选池及当日BaoStock 5分钟K线；不把未返回的分钟数据补零。",""]
-            if picks:
-                L += ["## 行业与题材资金环境（同花顺）"]
-                L += describe_flow(market_context.get("industry"), "行业")
-                L += describe_flow(market_context.get("concept"), "概念")
-                for err in market_context.get("errors", []):
-                    L.append("- 数据源异常："+err)
-                L.append("- 资金流向为平台统计口径，不能视为交易所官方逐笔资金流。")
+                h=history(r["代码"],start,end)
+                if h.empty: skipped+=1; continue
+                h=h[pd.to_datetime(h["日期"],errors="coerce").dt.date<end]
+                z=indicators(h)
+                if z is None: skipped+=1; continue
+                atr,rsi,mh,k,d,m5,m10,m20=z; price=float(r["最新价"])
+                score=(2 if price>m5>m10 else 0)+(2 if price>m20 else 0)+(mh>0)+(45<=rsi<=75)+(k>d)+(r["涨跌幅"]>0)
+                technical_rows.append({"代码":str(r["代码"]),"技术评分":score,"ATR14":atr,"RSI14":rsi,"MACD柱":mh,"K":k,"D":d,"MA5":m5,"MA10":m10,"MA20":m20})
+                if score>=5: picks.append((score,r,price,atr,rsi,mh,k,d,m5,m10,m20))
+                time.sleep(.15)
+            except Exception: skipped+=1
+        picks.sort(key=lambda x:(x[0],x[1]["成交额"]),reverse=True)
+        try:
+            archive_note=archive_candidate_pool(p,technical_rows)
+        except Exception as ae:
+            archive_note=f"归档异常：{type(ae).__name__}: {ae}"
+        lhb_rows=pd.DataFrame(); lhb_date=None; lhb_error=None
+        market_context={"industry":None,"concept":None,"errors":[]}
+        notice_rows=pd.DataFrame(); notice_error=None
+        sina_rows=pd.DataFrame(); sina_error=None
+        if picks:
+            codes=[x[1]["代码"] for x in picks[:5]]
+            try:
+                sina_rows=fetch_sina_quote_check(codes)
+            except Exception as se:
+                sina_error=f"{type(se).__name__}: {se}"
+            try:
+                lhb_rows,lhb_date=previous_lhb(codes)
+            except Exception as le:
+                lhb_error=f"{type(le).__name__}: {le}"
+            try:
+                market_context=fetch_market_context()
+            except Exception as me:
+                market_context["errors"].append(f"{type(me).__name__}: {me}")
+            try:
+                notice_rows=fetch_candidate_notices(codes)
+            except Exception as ne:
+                notice_error=f"{type(ne).__name__}: {ne}"
+        L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只。",
+            "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
+            "- 技术指标优先使用BaoStock最近一个已完成日K线；价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
+            f"- 历史样本归档：{archive_note}",
+            "- 每次运行均尝试归档基础候选池及数据源可提供的当日BaoStock 5分钟K线；非交易日或分钟线不可用时如实记录，不把未返回的分钟数据补零。",""]
+        if picks:
+            L += ["## 行业与题材资金环境（同花顺）"]
+            L += describe_flow(market_context.get("industry"), "行业")
+            L += describe_flow(market_context.get("concept"), "概念")
+            for err in market_context.get("errors", []):
+                L.append("- 数据源异常："+err)
+            L.append("- 资金流向为平台统计口径，不能视为交易所官方逐笔资金流。")
+            L.append("")
+            L.append("## 独立行情交叉核验（新浪公开快照）")
+            if sina_error:
+                L += ["- 新浪核验失败："+sina_error, "- 未完成双源核验时，候选仅供观察。", ""]
+            elif sina_rows.empty:
+                L += ["- 新浪快照未匹配到候选股票；不推断为行情为0。", ""]
+            else:
+                for _, sr in sina_rows.iterrows():
+                    L.append(f"- {sr['代码']}：新浪价{fmt(sr['最新价'])}，涨幅{fmt(sr['涨跌幅'])}%，成交额{fmt(sr['成交额']/1e8)}亿元，时间戳{sr.get('时间戳','未提供')}")
+                L.append("- 两家快照时间可能不同；若与腾讯价格/涨幅差异较大，应放弃该候选，不把单一报价当成已验证价格。")
                 L.append("")
-                L.append("## 独立行情交叉核验（新浪公开快照）")
-                if sina_error:
-                    L += ["- 新浪核验失败："+sina_error, "- 未完成双源核验时，候选仅供观察。", ""]
-                elif sina_rows.empty:
-                    L += ["- 新浪快照未匹配到候选股票；不推断为行情为0。", ""]
-                else:
-                    for _, sr in sina_rows.iterrows():
-                        L.append(f"- {sr['代码']}：新浪价{fmt(sr['最新价'])}，涨幅{fmt(sr['涨跌幅'])}%，成交额{fmt(sr['成交额']/1e8)}亿元，时间戳{sr.get('时间戳','未提供')}")
-                    L.append("- 两家快照时间可能不同；若与腾讯价格/涨幅差异较大，应放弃该候选，不把单一报价当成已验证价格。")
-                    L.append("")
-                L.append("## 候选股公告核验")
-                if notice_error:
-                    L += ["- 公告获取失败："+notice_error, "- 不以缺失数据推断为没有公告。",""]
-                elif notice_rows.empty:
-                    L += [f"- 公告接口返回{notice_rows.attrs.get('source_rows','未知')}条记录，覆盖日期{notice_rows.attrs.get('source_date_range','未知')}；候选股未匹配到记录。",
-                          "- 这只表示本次公开列表未匹配，不代表不存在公告；公告正文仍需按候选证券代码在交易所/巨潮资讯原文复核。",""]
-                else:
-                    L.append(f"- 公告接口总记录数：{notice_rows.attrs.get('source_rows','未知')}；覆盖日期：{notice_rows.attrs.get('source_date_range','未知')}；匹配证券：{','.join(notice_rows.attrs.get('matched_codes',[])) or '无'}。")
-                    code_col=next(x for x in ("代码","证券代码","股票代码") if x in notice_rows.columns)
-                    for _, nr in notice_rows.head(20).iterrows():
-                        title=next((nr.get(x) for x in ("公告标题","标题","公告名称") if x in notice_rows.columns), "公告标题缺失")
-                        date=next((nr.get(x) for x in ("公告日期","日期","发布时间") if x in notice_rows.columns), "日期缺失")
-                        name=next((nr.get(x) for x in ("名称","证券简称") if x in notice_rows.columns), "")
-                        L.append(f"- {nr.get(code_col,'')} {name}｜{date}｜{title}")
-                    L.append("- 公告列表匹配仅为初筛，仍需打开原文核验公告内容及发布时间。")
-                    L.append("")
-            if lhb_error:
-                L += ["## 龙虎榜核验","- 最近已披露龙虎榜获取失败："+lhb_error,"- 不以缺失数据推断股票未上榜。",""]
-            elif picks and lhb_rows.empty:
-                L += ["## 龙虎榜核验","- 最近可查询的已披露龙虎榜中，候选股未查到记录；这不代表当日盘后榜单已发布。",""]
-            elif not lhb_rows.empty:
-                L += [f"## 最近已披露龙虎榜（数据日期：{lhb_date}）","- 仅展示入选候选股的匹配记录；此处不是当日尚未公布的龙虎榜。","\x60\x60\x60text",lhb_rows.to_string(index=False),"\x60\x60\x60",""]
-            if not picks: L+=["## 结果：空仓观察","无标的同时通过筛选，不为凑数交易。"]
-            for i,x in enumerate(picks[:5],1):
-                sc,r,pr,a,rs,mh,k,d,m5,m10,m20=x
-                sr=sina_rows[sina_rows["代码"].eq(str(r["代码"]))] if not sina_rows.empty else pd.DataFrame()
-                cross_ok=False
-                cross_note="新浪独立快照未取得，不能完成双源核验。"
-                if not sr.empty and np.isfinite(num(sr.iloc[0]["最新价"])) and pr>0:
-                    sp=float(sr.iloc[0]["最新价"])
-                    price_gap=abs(sp-pr)/pr*100
-                    pct_gap=abs(float(sr.iloc[0]["涨跌幅"])-float(r["涨跌幅"]))
-                    cross_ok=price_gap<=0.5 and pct_gap<=0.5
-                    cross_note=f"腾讯/新浪价格差{price_gap:.3f}%，涨幅差{pct_gap:.3f}个百分点。"
-                L += [f"## {i}. {r['名称']}（{r['代码']}）",
-                    f"- 市值{fmt(r['总市值']/1e8)}亿元；涨幅{fmt(r['涨跌幅'])}%；成交额{fmt(r['成交额']/1e8)}亿元；换手率{fmt(r['换手率'])}%。",
-                    f"- 快照价{fmt(pr)}；技术分{sc}/8；MA5/10/20 {fmt(m5)}/{fmt(m10)}/{fmt(m20)}；RSI14 {fmt(rs)}；MACD柱 {fmt(mh)}；K/D {fmt(k)}/{fmt(d)}。",
-                    f"- 独立行情核验：{cross_note}"]
-                if cross_ok:
-                    L.append(f"- 机械观察区间（非盘口确认）：买入{fmt(pr*.997)}—{fmt(pr*1.003)}；次日止盈{fmt(pr+a)}/{fmt(pr+1.8*a)}；风险退出{fmt(max(pr-1.5*a,pr*.97))}。")
-                else:
-                    L.append("- 双源价格未通过/未完成核验：不提供具体买入价、止盈价或止损价，只列为观察对象。")
-                L += ["- 价格不是盘口支撑阻力确认价，须券商端复核；偏离、公告异常、盘口薄弱或临近涨跌停则放弃。",""]
+            L.append("## 候选股公告核验")
+            if notice_error:
+                L += ["- 公告获取失败："+notice_error, "- 不以缺失数据推断为没有公告。",""]
+            elif notice_rows.empty:
+                L += [f"- 公告接口返回{notice_rows.attrs.get('source_rows','未知')}条记录，覆盖日期{notice_rows.attrs.get('source_date_range','未知')}；候选股未匹配到记录。",
+                      "- 这只表示本次公开列表未匹配，不代表不存在公告；公告正文仍需按候选证券代码在交易所/巨潮资讯原文复核。",""]
+            else:
+                L.append(f"- 公告接口总记录数：{notice_rows.attrs.get('source_rows','未知')}；覆盖日期：{notice_rows.attrs.get('source_date_range','未知')}；匹配证券：{','.join(notice_rows.attrs.get('matched_codes',[])) or '无'}。")
+                code_col=next(x for x in ("代码","证券代码","股票代码") if x in notice_rows.columns)
+                for _, nr in notice_rows.head(20).iterrows():
+                    title=next((nr.get(x) for x in ("公告标题","标题","公告名称") if x in notice_rows.columns), "公告标题缺失")
+                    date=next((nr.get(x) for x in ("公告日期","日期","发布时间") if x in notice_rows.columns), "日期缺失")
+                    name=next((nr.get(x) for x in ("名称","证券简称") if x in notice_rows.columns), "")
+                    L.append(f"- {nr.get(code_col,'')} {name}｜{date}｜{title}")
+                L.append("- 公告列表匹配仅为初筛，仍需打开原文核验公告内容及发布时间。")
+                L.append("")
+        if lhb_error:
+            L += ["## 龙虎榜核验","- 最近已披露龙虎榜获取失败："+lhb_error,"- 不以缺失数据推断股票未上榜。",""]
+        elif picks and lhb_rows.empty:
+            L += ["## 龙虎榜核验","- 最近可查询的已披露龙虎榜中，候选股未查到记录；这不代表当日盘后榜单已发布。",""]
+        elif not lhb_rows.empty:
+            L += [f"## 最近已披露龙虎榜（数据日期：{lhb_date}）","- 仅展示入选候选股的匹配记录；此处不是当日尚未公布的龙虎榜。","\x60\x60\x60text",lhb_rows.to_string(index=False),"\x60\x60\x60",""]
+        if not picks: L+=["## 结果：空仓观察","无标的同时通过筛选，不为凑数交易。"]
+        for i,x in enumerate(picks[:5],1):
+            sc,r,pr,a,rs,mh,k,d,m5,m10,m20=x
+            sr=sina_rows[sina_rows["代码"].eq(str(r["代码"]))] if not sina_rows.empty else pd.DataFrame()
+            cross_ok=False
+            cross_note="新浪独立快照未取得，不能完成双源核验。"
+            if not sr.empty and np.isfinite(num(sr.iloc[0]["最新价"])) and pr>0:
+                sp=float(sr.iloc[0]["最新价"])
+                price_gap=abs(sp-pr)/pr*100
+                pct_gap=abs(float(sr.iloc[0]["涨跌幅"])-float(r["涨跌幅"]))
+                cross_ok=price_gap<=0.5 and pct_gap<=0.5
+                cross_note=f"腾讯/新浪价格差{price_gap:.3f}%，涨幅差{pct_gap:.3f}个百分点。"
+            L += [f"## {i}. {r['名称']}（{r['代码']}）",
+                f"- 市值{fmt(r['总市值']/1e8)}亿元；涨幅{fmt(r['涨跌幅'])}%；成交额{fmt(r['成交额']/1e8)}亿元；换手率{fmt(r['换手率'])}%。",
+                f"- 快照价{fmt(pr)}；技术分{sc}/8；MA5/10/20 {fmt(m5)}/{fmt(m10)}/{fmt(m20)}；RSI14 {fmt(rs)}；MACD柱 {fmt(mh)}；K/D {fmt(k)}/{fmt(d)}。",
+                f"- 独立行情核验：{cross_note}"]
+            if cross_ok:
+                L.append(f"- 机械观察区间（非盘口确认）：买入{fmt(pr*.997)}—{fmt(pr*1.003)}；次日止盈{fmt(pr+a)}/{fmt(pr+1.8*a)}；风险退出{fmt(max(pr-1.5*a,pr*.97))}。")
+            else:
+                L.append("- 双源价格未通过/未完成核验：不提供具体买入价、止盈价或止损价，只列为观察对象。")
+            L += ["- 价格不是盘口支撑阻力确认价，须券商端复核；偏离、公告异常、盘口薄弱或临近涨跌停则放弃。",""]
         except Exception as e: L+=["## 结果：数据不足，空仓观察",f"- 错误：{type(e).__name__}: {e}","- 必要字段未核实，不输出股票及买卖价。"]
     L+=["## 数据边界","- 免费数据可能延迟、限流或变更；无逐笔/Level-2行情。\n- 免费数据源：腾讯公开行情快照；新浪公开行情快照作候选股交叉核验；BaoStock历史日线（失败时尝试新浪历史日线）；同花顺THS行业/概念资金流；公开公告与龙虎榜列表。","- 不依赖任何付费数据订阅或个人行情账号；新浪交叉核验缺失或价差超过0.5%时，不输出具体买卖参考价。","- 未接入完整盘中资金流、实时行业题材强度及公告全量核验；当日龙虎榜另由盘后任务补充。","- 未做历史回测和样本外验证，不提供上涨概率。","- A股T+1、跳空、涨跌停、滑点及费用均影响成交；不构成投资建议。"]
     with open(out,"w",encoding="utf-8") as f: f.write("\n".join(L)+"\n")

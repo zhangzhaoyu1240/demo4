@@ -55,3 +55,5 @@ jobs:
 # On-demand run trigger: 2026-12-23 user-requested execution.
 
 # On-demand execution trigger: 2026-12-23 14:48 China time.
+
+# On-demand execution trigger: 2026-12-23 immediate user request before scheduled 14:50 run.

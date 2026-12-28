@@ -61,3 +61,5 @@ jobs:
 # On-demand execution trigger: 2026-12-24 14:50 China time automation run 2.
 # On-demand execution trigger: 2026-12-25 14:41 China time automation run 3.
 # On-demand execution trigger: 2026-12-28 14:47 China time automation run 4.
+
+# Manual trigger marker: 2026-12-28 user-approved immediate run.

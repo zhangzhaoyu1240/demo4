@@ -1,0 +1,1 @@
+Manual trigger requested by repository owner on 2026-12-28. This file exists only to trigger the A-share monitoring workflow via push.

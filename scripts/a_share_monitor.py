@@ -367,7 +367,7 @@ def run():
         s["代码"]=s["代码"].astype(str).str.zfill(6)
         clean=~s["名称"].astype(str).str.contains(r"ST|退",case=False)
         p=s[s["代码"].map(mainboard)&clean].copy()
-        p=p[p["最新价"].gt(0)&p["总市值"].between(3e9,15e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False).head(150)
+        p=p[p["最新价"].gt(0)&p["总市值"].ge(3e9)&p["成交额"].ge(5e7)&p["换手率"].between(2,20)&p["涨跌幅"].between(-2,7)].sort_values("成交额",ascending=False).head(150)
         picks=[]; skipped=0; technical_rows=[]; archive_note="未执行"
         end=now.date(); start=end-timedelta(days=150)
         history_map, history_errors = history_batch(p["代码"].astype(str).tolist(), start, end, max_workers=4)
@@ -415,7 +415,7 @@ def run():
             except Exception as ne:
                 notice_error=f"{type(ne).__name__}: {ne}"
         L+=["## 筛选统计",f"- 快照：{len(s)}只；基础筛选：{len(p)}只；技术通过：{len(picks)}只；日线跳过：{skipped}只；并发历史行情失败：{len(history_errors)}只。",
-            "- 条件：沪深主板、市值30亿—150亿元、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
+            "- 条件：沪深主板、总市值不低于30亿元（不设150亿元上限，纳入中盘及大盘股）、成交额≥5000万元、换手率2%—20%、涨幅-2%至7%。",
             "- 基础筛选后按成交额排序，最多保留150只进入技术筛选；技术指标优先使用BaoStock最近一个已完成日K线。价格/涨幅来自盘中快照。技术分不是上涨概率，未做回测。",
             f"- 历史样本归档：{archive_note}",
             "- 每次运行均归档基础候选池；当日5分钟K线仅对技术评分靠前的最多5只候选尝试获取，非交易日或分钟线不可用时如实记录，不把未返回的分钟数据补零。",""]
